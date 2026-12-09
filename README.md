@@ -102,8 +102,8 @@ CRM/
 
 ### Prerequisites
 
-- **Node.js** 20.19+ on the 20.x line, or 22.12+ (required by the locked Mongoose and Vite versions)
-- **MongoDB** — Local install or [MongoDB Atlas](https://www.mongodb.com/atlas) cluster
+- **Node.js** 22.12+ (CI and Docker use Node 22)
+- **MongoDB** — Replica set (transactions are required for registration), local install or [MongoDB Atlas](https://www.mongodb.com/atlas) cluster
 - **Docker with Compose v2** (optional) — [Docker Desktop](https://www.docker.com/products/docker-desktop/), with its engine running, for the backend and MongoDB
 
 ### 1. Clone the Repository
@@ -128,7 +128,7 @@ In PowerShell, use `Copy-Item .env.example config.env` instead of `cp`. Edit the
 ```env
 NODE_ENV=development
 PORT=3000
-DATABASE=mongodb://127.0.0.1:27017/crm
+DATABASE=mongodb://127.0.0.1:27017/crm?replicaSet=rs0
 JWT_SECRET=your-secret-key-here
 EXPIRES_IN=90d
 JWT_COOKIE_EXPIRES_IN=90
@@ -141,7 +141,7 @@ EMAIL_PASSWORD=your-mailtrap-password
 FRONTEND_URL=http://localhost:5173
 ```
 
-Replace the JWT and SMTP placeholders with your own values. SMTP is needed for password-reset email. For Atlas, set `DATABASE` to your cluster URI and, if it contains `<db_password>`, set `DATABASE_PASSWORD` separately; `src/config/db.js` replaces that placeholder.
+Registration requires a MongoDB replica set; Compose initializes one automatically. See [database and environment setup](backend/README.md#database-and-origin-configuration) for native replica-set commands, all variables, and the exact CORS allowlist. Replace the JWT and SMTP placeholders with your own values. SMTP is needed for password-reset email. For Atlas, set `DATABASE` to your cluster URI and, if it contains `<db_password>`, set `DATABASE_PASSWORD` separately; `src/config/db.js` replaces that placeholder.
 
 Start the backend while still in `CRM/backend`:
 
@@ -149,7 +149,7 @@ Start the backend while still in `CRM/backend`:
 npm start
 ```
 
-The API will run at `http://localhost:3000`. Keep `NODE_ENV=development` for this local listener. `npm start` uses nodemon to restart Node.js after code changes; `node server.js` runs it once without watching.
+The API will run at `http://localhost:3000`. The standalone entry point listens in every environment; set `NODE_ENV=development` for local logging. `npm start` uses nodemon to restart Node.js after code changes; `node server.js` runs it once without watching.
 
 ### 3. Frontend Setup
 
@@ -175,9 +175,9 @@ cp backend/.env.example backend/config.env
 docker compose up --build
 ```
 
-In PowerShell, the copy command is `Copy-Item backend/.env.example backend/config.env`. Keep `PORT=3000` to match the port mapping. Compose sets `NODE_ENV=development` and overrides `DATABASE` with `mongodb://mongo:27017/crm`; `mongo` is the database service's hostname inside Docker.
+In PowerShell, the copy command is `Copy-Item backend/.env.example backend/config.env`. Keep `PORT=3000` to match the port mapping. Compose sets `NODE_ENV=production` and uses `mongodb://mongo:27017/crm?replicaSet=rs0`. Its MongoDB healthcheck initializes a single-node replica set and waits for a primary. `mongo` is the service hostname inside Docker; host-side clients need `directConnection=true` or their own locally advertised replica set. MongoDB is published only on loopback.
 
-The Dockerfile installs production dependencies and runs `node server.js` directly. Compose's development setting enables the existing HTTP listener without requiring nodemon in the image. This starts only the backend (`http://localhost:3000`) and MongoDB (host port `27017`); start the frontend separately using step 3. Node.js and MongoDB are not needed on the host for the two containers, but Node.js is needed for the frontend. Stop any native backend or MongoDB using those ports first.
+The Dockerfile installs production dependencies and runs `node server.js` directly. The standalone entry point opens an HTTP listener with production error handling and no development watcher. This starts only the backend (`http://localhost:3000`) and MongoDB (host port `27017`); start the frontend separately using step 3. Node.js and MongoDB are not needed on the host for the two containers, but Node.js is needed for the frontend. Stop any native backend or MongoDB using those ports first.
 
 Stop the containers with `docker compose down`. MongoDB data remains in the named `mongo-data` volume.
 
@@ -187,14 +187,14 @@ See [Testing](#-testing) below before running integration tests: the existing te
 
 ### Startup scripts and Vercel
 
-| Command or entry point         | What it currently does                                                                                                                                                                                                                    |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm start` in `backend/`      | Runs `nodemon server.js` for local development.                                                                                                                                                                                           |
-| `node server.js` in `backend/` | Runs a persistent HTTP server when `NODE_ENV` is not `production`; this is the Docker command too.                                                                                                                                        |
-| `npm run start:prod`           | References `cross-env`, which is not declared in the backend dependencies. Even if installed separately, it sets `NODE_ENV=production`, where `server.js` skips `app.listen()`. It is not a working standalone production server command. |
-| Vercel's `backend/vercel.json` | Uses `@vercel/node` to load the Express app exported by `server.js`; Vercel supplies the HTTP listener. Configure environment variables in Vercel rather than committing `config.env`.                                                    |
+| Command or entry point         | What it currently does                                                                                                                                                                 |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm start` in `backend/`      | Runs `nodemon server.js` for local development.                                                                                                                                        |
+| `node server.js` in `backend/` | Runs a persistent HTTP server in every environment; this is the Docker command too.                                                                                                    |
+| `npm run start:prod`           | Runs `node server.js` without a development watcher. Set `NODE_ENV=production` in the environment or private config.env for production error responses.                                |
+| Vercel's `backend/vercel.json` | Uses `@vercel/node` to load the Express app exported by `server.js`; Vercel supplies the HTTP listener. Configure environment variables in Vercel rather than committing `config.env`. |
 
-The existing scripts and production startup behavior are preserved. A standalone production server would require a separately tested startup change.
+Direct execution opens the standalone listener. Importing the entry point (Vercel) continues to export the Express app without a second HTTP server.
 
 ---
 
@@ -245,34 +245,16 @@ From `CRM/backend`, after `npm ci`, run database-free unit tests with:
 npm test -- __tests__/unit
 ```
 
-Integration tests require a running MongoDB and the JWT settings from `config.env`. **Use a disposable test database only:** `__tests__/setup.js` deletes collections during tests and drops the connected database during teardown. Its automatic database-name replacement only targets `mongodb.net/`; a local URI is used unchanged, and an Atlas URI with an existing database name is not safely renamed. Prefer an explicit local test URI rather than relying on that replacement.
-
-In a dedicated PowerShell terminal at `CRM/backend`:
-
-```powershell
-$env:DATABASE = 'mongodb://127.0.0.1:27017/crm-test'
-npm test
-```
-
-Or in Bash:
+Integration tests require a disposable **local MongoDB replica set**. The runner refuses application `DATABASE` and requires `TEST_DATABASE` to point explicitly to a local database named `crm-test`. It deletes test collections and drops this database at teardown. JWT values are supplied by the test helper; no application secrets are needed.
 
 ```bash
-DATABASE=mongodb://127.0.0.1:27017/crm-test npm test
+cd backend
+TEST_DATABASE='mongodb://127.0.0.1:27017/crm-test?replicaSet=rs0' npm test
 ```
 
-The environment override takes precedence over `config.env`. `npm run test:watch` is available with the same disposable-database requirement. Supertest exercises the app directly; no separate backend listener is required for tests. The test bootstrap selects `NODE_ENV=test` and mocks the normal database middleware.
+PowerShell: `$env:TEST_DATABASE = 'mongodb://127.0.0.1:27017/crm-test?replicaSet=rs0'; npm test`.
 
-Other available checks:
-
-```bash
-# From CRM/backend
-npm run format:check
-# From CRM/frontend
-npm run lint
-npm run build
-```
-
-`npm run format` in the backend rewrites files; use `format:check` for a read-only check. There is currently no backend lint script or installed ESLint, and no frontend test or format script.
+For MongoDB exposed by Compose, use `mongodb://127.0.0.1:27017/crm-test?replicaSet=rs0&directConnection=true` from the host. Unit tests can run without MongoDB: `npm test -- __tests__/unit`. Supertest loads the app directly; no separate server is needed. GitHub Actions starts MongoDB 7 as a real replica set and runs the full backend suite on pushes and pull requests, then validates Compose and builds the backend image.
 
 ---
 
