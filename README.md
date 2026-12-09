@@ -254,7 +254,7 @@ TEST_DATABASE='mongodb://127.0.0.1:27017/crm-test?replicaSet=rs0' npm test
 
 PowerShell: `$env:TEST_DATABASE = 'mongodb://127.0.0.1:27017/crm-test?replicaSet=rs0'; npm test`.
 
-For MongoDB exposed by Compose, use `mongodb://127.0.0.1:27017/crm-test?replicaSet=rs0&directConnection=true` from the host. Unit tests can run without MongoDB: `npm test -- __tests__/unit`. Supertest loads the app directly; no separate server is needed. GitHub Actions starts MongoDB 7 as a real replica set and runs the full backend suite on pushes and pull requests, then validates Compose and builds the backend image.
+For MongoDB exposed by Compose, use `mongodb://127.0.0.1:27017/crm-test?replicaSet=rs0&directConnection=true` from the host. Unit tests can run without MongoDB: `npm test -- __tests__/unit`. Supertest loads the app directly; no separate server is needed. GitHub Actions starts MongoDB 7 as a real replica set and a separate standalone compatibility fixture, runs the full backend suite (including an isolated SMTP/TLS password-reset flow) on pushes and pull requests, then builds the backend image and verifies Compose health, registration, authentication, contacts and deals. See the [backend test and production-readiness instructions](backend/README.md#testing) for local fixture requirements and safe production checks.
 
 ---
 
