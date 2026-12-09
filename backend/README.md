@@ -32,127 +32,187 @@ A Customer Relationship Management REST API built with Node.js, Express, and Mon
 
 ### Prerequisites
 
-- Node.js (v18+)
+- Node.js 22.12+ (CI and Docker use Node 22)
 - MongoDB (local or [MongoDB Atlas](https://www.mongodb.com/atlas))
 
 ### Installation
 
 ```bash
 git clone https://github.com/abdelrahman20044/CRM.git
-cd crm-saas/backend
-npm install
+cd CRM/backend
+npm ci
+cp .env.example config.env
 ```
 
 ### Environment Variables
 
-Create a `config.env` file in the `backend/` directory:
+In PowerShell, use `Copy-Item .env.example config.env` for the copy step. Edit this private file in `backend/`:
 
 ```env
 NODE_ENV=development
 PORT=3000
-DATABASE=mongodb+srv://<username>:<password>@cluster.mongodb.net/crm-saas
+DATABASE=mongodb://127.0.0.1:27017/crm?replicaSet=rs0
 JWT_SECRET=your-secret-key-here
 EXPIRES_IN=90d
 JWT_COOKIE_EXPIRES_IN=90
 
 EMAIL_HOST=smtp.mailtrap.io
-EMAIL_PORT=587
+EMAIL_PORT=2525
 EMAIL_USERNAME=your-mailtrap-username
 EMAIL_PASSWORD=your-mailtrap-password
 
 FRONTEND_URL=http://localhost:5173
 ```
 
-### Run
+Replace the JWT and SMTP placeholders. For Atlas, use your cluster URI in `DATABASE`; a `<db_password>` placeholder is replaced using `DATABASE_PASSWORD` by `src/config/db.js`.
+
+### Local Node.js startup
+
+Run from `CRM/backend` so `server.js` can load `./config.env`:
 
 ```bash
-# Development
 npm start
-
-# Production
-npm run start:prod
-
-# Tests
-npm test
 ```
+
+`npm start` runs `nodemon server.js`, which restarts on file changes. `node server.js` runs once without watching. With `NODE_ENV=development`, the app listens on `PORT` (3000 by default).
+
+### Docker and Vercel startup
+
+- **Local Docker:** from the repository root, run `docker compose up --build` with Docker's engine running and `backend/config.env` present. Compose starts the backend and a single-node MongoDB replica set, sets `NODE_ENV=production`, and overrides `DATABASE` to use the `mongo` service with `replicaSet=rs0`. The Dockerfile runs `node server.js` after installing production dependencies; it does not use nodemon. Keep `PORT=3000`. Start the frontend separately. See the [root setup instructions](../README.md#run-with-docker-alternative) for port and shutdown details.
+- **Vercel:** `vercel.json` routes requests to `server.js` using `@vercel/node`. The file exports the Express app; Vercel handles the HTTP listener. When imported, `server.js` skips `app.listen()`, and request middleware establishes the database connection. Set private environment variables in Vercel.
+- **Standalone production:** set `NODE_ENV=production` in private `config.env` or the process environment and run `npm run start:prod`. This runs Node directly and opens the listener. Vercel imports the same file and continues to supply its own listener.
+
+### Tests and formatting
+
+From `CRM/backend`, `npm test -- __tests__/unit` runs database-free unit tests. Full `npm test` and `npm run test:watch` require a disposable MongoDB replica set.
+
+**Integration tests delete their disposable database.** Set `TEST_DATABASE=mongodb://127.0.0.1:27017/crm-test?replicaSet=rs0` explicitly before `npm test`. Only local `crm-test` URIs are accepted; application `DATABASE` is never used. JWT settings are supplied by the helper. Run `npm test -- __tests__/unit` without MongoDB. See the [root test setup](../README.md#-testing) for host access to Compose MongoDB and CI details.
+
+The full CI suite also runs a standalone MongoDB on loopback port 27018 to verify safe registration rejection and existing-user access. Locally, supply `STANDALONE_TEST_DATABASE=mongodb://127.0.0.1:27018/crm-standalone-test` to run those two tests. The runner requires this exact disposable database name; without the variable, only that standalone-specific suite is skipped. CI always sets both database variables. Password-reset integration tests use `smtp-server` on an ephemeral loopback port and `openssl` to generate a temporary certificate. They never forward mail to an external server or use production SMTP credentials.
+
+## Database and origin configuration
+
+Registration checks replica-set/mongos session support before writing, then commits company and owner in a single MongoDB transaction. Use an Atlas replica set or a local replica set; standalone MongoDB returns 503 for registration without creating either record. Existing login/CRUD contracts remain unchanged. Password reset retains its existing API, stores a token hash for ten minutes, and atomically consumes the token with the password update; expired, superseded and replayed tokens are rejected, including concurrent replay. Resetting or updating a password invalidates existing JWTs even when issued in the same second; newly issued JWTs remain valid. Legacy JWTs remain supported until password changes or normal expiry. Verify the deployed database supports transactions before merging/deploying. Compose initializes `rs0` automatically without deleting existing data. Back up any existing volume before upgrading its MongoDB version.
+
+For a native disposable development database, start `mongod --replSet rs0 --bind_ip 127.0.0.1 --dbpath <local-data-directory>`, then run `mongosh --eval 'rs.initiate()'`. Wait for `db.hello().isWritablePrimary` before registering. Use the replica set's advertised hostname in your URI. Do not expose this unauthenticated development replica set publicly.
+
+| Variable                           | Purpose / safe example                                                                         |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                         | `development` locally, `production` on deployed servers                                        |
+| `PORT`                             | Standalone listener, `3000`                                                                    |
+| `DATABASE`                         | Application URI, `mongodb://127.0.0.1:27017/crm?replicaSet=rs0`                                |
+| `DATABASE_PASSWORD`                | Optional replacement for `<db_password>` in an Atlas URI; URL-encode reserved characters       |
+| `JWT_SECRET`                       | Set your own random secret, e.g. output of `openssl rand -hex 32`; never commit it             |
+| `EXPIRES_IN`                       | JWT lifetime, `90d`                                                                            |
+| `JWT_COOKIE_EXPIRES_IN`            | Cookie lifetime in days, `90`                                                                  |
+| `FRONTEND_URL`                     | Exact trusted frontend origin and password reset destination, `http://localhost:5173` locally  |
+| `CORS_ORIGINS`                     | Optional comma-separated exact additional origins, e.g. `https://specific-preview.example.com` |
+| `EMAIL_HOST`, `EMAIL_PORT`         | SMTP host/port, `smtp.example.com`, `587`                                                      |
+| `EMAIL_USERNAME`, `EMAIL_PASSWORD` | SMTP account credentials; certificate verification is enabled                                  |
+| `TEST_DATABASE`                    | Tests only: local disposable database named `crm-test`; never derived from `DATABASE`          |
+
+CORS trusts localhost port 5173, both existing repository demo origins (`https://crm-c7zo.vercel.app` and `https://crm-wine-gamma.vercel.app`), `FRONTEND_URL`, and exact entries in `CORS_ORIGINS`. Include the scheme and port, omit trailing slashes, and list individual Vercel previews explicitly. Requests with no Origin remain supported for API clients. One policy handles normal requests and preflights; credentials are allowed only for these origins.
 
 ## API Endpoints
 
 ### Authentication
 
-| Method | Endpoint | Description | Auth |
-|--------|----------|-------------|------|
-| POST | `/api/v1/auth/register` | Register company + owner | No |
-| POST | `/api/v1/auth/login` | Login | No |
-| POST | `/api/v1/auth/forgotPassword` | Send reset token via email | No |
-| PATCH | `/api/v1/auth/resetPassword/:token` | Reset password | No |
-| GET | `/api/v1/auth/me` | Get current user | Yes |
-| PATCH | `/api/v1/auth/updatePassword` | Update password | Yes |
+| Method | Endpoint                            | Description                | Auth |
+| ------ | ----------------------------------- | -------------------------- | ---- |
+| POST   | `/api/v1/auth/register`             | Register company + owner   | No   |
+| POST   | `/api/v1/auth/login`                | Login                      | No   |
+| POST   | `/api/v1/auth/forgotPassword`       | Send reset token via email | No   |
+| PATCH  | `/api/v1/auth/resetPassword/:token` | Reset password             | No   |
+| GET    | `/api/v1/auth/me`                   | Get current user           | Yes  |
+| PATCH  | `/api/v1/auth/updatePassword`       | Update password            | Yes  |
 
 ### Users (Owner/Admin only)
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/v1/users` | List all company users |
-| GET | `/api/v1/users/:id` | Get user by ID |
-| POST | `/api/v1/users` | Create team member |
-| PATCH | `/api/v1/users/:id` | Update user |
-| DELETE | `/api/v1/users/:id` | Deactivate user (soft delete) |
-| PATCH | `/api/v1/users/:id/activate` | Reactivate user |
+| Method | Endpoint                     | Description                                           |
+| ------ | ---------------------------- | ----------------------------------------------------- |
+| GET    | `/api/v1/users`              | List all company users                                |
+| GET    | `/api/v1/users/:id`          | Get user by ID                                        |
+| POST   | `/api/v1/users`              | Create team member                                    |
+| PATCH  | `/api/v1/users/:id`          | Update user                                           |
+| DELETE | `/api/v1/users/:id`          | Deactivate user (Owner only; cannot deactivate owner) |
+| PATCH  | `/api/v1/users/:id/activate` | Reactivate user                                       |
+
+Inactive team members are visible to company owners/admins and can be reactivated. Only owners deactivate members; an owner cannot be demoted/deactivated. Admins cannot create, edit, promote, or reactivate admins/owners.
 
 ### Contacts
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/v1/contacts` | List contacts |
-| GET | `/api/v1/contacts/:id` | Get contact |
-| POST | `/api/v1/contacts` | Create contact |
-| PATCH | `/api/v1/contacts/:id` | Update contact |
-| DELETE | `/api/v1/contacts/:id` | Delete contact |
-| PATCH | `/api/v1/contacts/:id/assign` | Reassign contact (Owner/Admin) |
+| Method | Endpoint                      | Description                    |
+| ------ | ----------------------------- | ------------------------------ |
+| GET    | `/api/v1/contacts`            | List contacts                  |
+| GET    | `/api/v1/contacts/:id`        | Get contact                    |
+| POST   | `/api/v1/contacts`            | Create contact                 |
+| PATCH  | `/api/v1/contacts/:id`        | Update contact                 |
+| DELETE | `/api/v1/contacts/:id`        | Delete contact (Owner/Admin)   |
+| PATCH  | `/api/v1/contacts/:id/assign` | Reassign contact (Owner/Admin) |
 
 ### Deals
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/v1/deals` | List deals |
-| GET | `/api/v1/deals/:id` | Get deal |
-| POST | `/api/v1/deals` | Create deal |
-| PATCH | `/api/v1/deals/:id` | Update deal |
-| DELETE | `/api/v1/deals/:id` | Delete deal (Owner/Admin) |
-| PATCH | `/api/v1/deals/:id/stage` | Change deal stage |
-| PATCH | `/api/v1/deals/:id/assign` | Reassign deal (Owner/Admin) |
+| Method | Endpoint                   | Description                 |
+| ------ | -------------------------- | --------------------------- |
+| GET    | `/api/v1/deals`            | List deals                  |
+| GET    | `/api/v1/deals/:id`        | Get deal                    |
+| POST   | `/api/v1/deals`            | Create deal                 |
+| PATCH  | `/api/v1/deals/:id`        | Update deal                 |
+| DELETE | `/api/v1/deals/:id`        | Delete deal (Owner/Admin)   |
+| PATCH  | `/api/v1/deals/:id/stage`  | Change deal stage           |
+| PATCH  | `/api/v1/deals/:id/assign` | Reassign deal (Owner/Admin) |
 
 ### Tasks
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/v1/tasks` | List tasks |
-| GET | `/api/v1/tasks/:id` | Get task |
-| POST | `/api/v1/tasks` | Create task |
-| PATCH | `/api/v1/tasks/:id` | Update task |
-| DELETE | `/api/v1/tasks/:id` | Delete task (Owner/Admin) |
-| PATCH | `/api/v1/tasks/:id/status` | Change task status |
-| PATCH | `/api/v1/tasks/:id/assign` | Reassign task (Owner/Admin/Manager) |
+| Method | Endpoint                   | Description                         |
+| ------ | -------------------------- | ----------------------------------- |
+| GET    | `/api/v1/tasks`            | List tasks                          |
+| GET    | `/api/v1/tasks/:id`        | Get task                            |
+| POST   | `/api/v1/tasks`            | Create task                         |
+| PATCH  | `/api/v1/tasks/:id`        | Update task                         |
+| DELETE | `/api/v1/tasks/:id`        | Delete task (Owner/Admin)           |
+| PATCH  | `/api/v1/tasks/:id/status` | Change task status                  |
+| PATCH  | `/api/v1/tasks/:id/assign` | Reassign task (Owner/Admin/Manager) |
 
 ### Activities
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/v1/activities` | List activities (filter by `relatedTo` & `relatedId`) |
-| GET | `/api/v1/activities/:id` | Get activity |
-| POST | `/api/v1/activities` | Log an activity |
-| PATCH | `/api/v1/activities/:id` | Update activity |
-| DELETE | `/api/v1/activities/:id` | Delete activity (Owner/Admin) |
+| Method | Endpoint                 | Description                                           |
+| ------ | ------------------------ | ----------------------------------------------------- |
+| GET    | `/api/v1/activities`     | List activities (filter by `relatedTo` & `relatedId`) |
+| GET    | `/api/v1/activities/:id` | Get activity                                          |
+| POST   | `/api/v1/activities`     | Log an activity                                       |
+| PATCH  | `/api/v1/activities/:id` | Update activity                                       |
+| DELETE | `/api/v1/activities/:id` | Delete activity (Owner/Admin)                         |
 
 ### Dashboard
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/v1/dashboard/stats` | Summary stats (contacts, deals, revenue) |
-| GET | `/api/v1/dashboard/pipeline` | Pipeline breakdown by stage |
+| Method | Endpoint                     | Description                              |
+| ------ | ---------------------------- | ---------------------------------------- |
+| GET    | `/api/v1/dashboard/stats`    | Summary stats (contacts, deals, revenue) |
+| GET    | `/api/v1/dashboard/pipeline` | Pipeline breakdown by stage              |
+
+### Production readiness
+
+Set the backend Vercel project's root directory to `backend` and the frontend project's root directory to `frontend` as in the existing split deployment. Vercel imports `server.js`; direct Node/Docker execution opens its own listener. Configure private backend variables in Vercel and set frontend `VITE_API_URL` to the deployed backend URL including `/api/v1`. The frontend sends Bearer tokens and uses the existing auth response fields and `/reset-password/:token` route. `FRONTEND_URL` must be the frontend origin (no `/api/v1`) so password-reset emails open the right application; list any additional preview origins explicitly in `CORS_ORIGINS`.
+
+Before changing production, confirm the database's actual topology and session support with a read-only check in an authorized MongoDB session:
+
+```javascript
+const hello = db.hello();
+printjson({
+  version: db.version(),
+  replicaSet: Boolean(hello.setName),
+  mongos: hello.msg === "isdbgrid",
+  maxWireVersion: hello.maxWireVersion,
+  logicalSessionTimeoutMinutes: hello.logicalSessionTimeoutMinutes,
+});
+```
+
+Share only these fields when requesting support; do not share connection strings, passwords, host lists or customer records. A successful API health check establishes connectivity, not transaction support. Verify private Vercel variables and production SMTP delivery separately using an authorized account. An isolated SMTP test verifies application behavior and certificate rejection but does not prove a production provider will accept the configured sender. Never disable TLS certificate verification to repair mail delivery.
 
 ### Query Parameters
+
+All resource endpoints require Bearer authentication and scope data to the current company. Sales reps see their assigned contacts/deals/tasks and their own activities (`performedBy`); managers, admins and owners see their company scope. Related records must exist in the same authorized scope. Supply `relatedTo` and `relatedId` together for task/activity links. Assignment targets must be active company members.
 
 All list endpoints support:
 
