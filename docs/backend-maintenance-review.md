@@ -53,7 +53,7 @@ Additional changes:
 - Git whitespace check and formatting of changed source/documentation: **passed**. Broad existing repository formatting was not applied.
 - Hygiene scan: **0 tracked dependency paths or private/generated configuration files**. A targeted scan covered 38 existing commits and 230 unique non-dependency blobs for key blocks, common provider token formats, credential-bearing MongoDB URIs, and JWT-shaped strings. The only URI candidates were obvious placeholder examples in historical READMEs. No actual credential was identified. This is not a guarantee against every secret format.
 
-Earlier verification attempts failed because of the unavailable npm cache, disk exhaustion, and MongoDB driver dynamic imports under Jest. The final passing suite uses Node's VM-module support for those imports. Mongoose's `new` option emits deprecation warnings after the security update; behavior remains supported.
+Earlier verification attempts failed because of the unavailable npm cache, disk exhaustion, and MongoDB driver dynamic imports under Jest. The final passing suite uses Node's VM-module support for those imports. Mongoose's `new` option emits deprecation warnings after the security update; behavior remains supported. A later push run passed all tests but exposed a Compose startup race: without a backend healthcheck, `compose --wait` reported it running before HTTP readiness. The backend now has a real `/health` check (including database connectivity), so smoke registration waits for readiness. Both workflow triggers are being rechecked for this correction.
 
 ## CI and remaining verification
 
